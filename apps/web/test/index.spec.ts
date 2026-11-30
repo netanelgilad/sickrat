@@ -1,5 +1,5 @@
 import { env, createExecutionContext, fetchMock, waitOnExecutionContext } from "cloudflare:test";
-import { canonicalApprovalPayload } from "../../../packages/protocol/src/index";
+import { type ApprovalResourceRequest, canonicalApprovalPayload } from "../../../packages/protocol/src/index";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/worker";
 
@@ -41,18 +41,14 @@ async function createPairedDevice(label: string) {
 
 async function createSignedApproval(
 	device: Awaited<ReturnType<typeof createPairedDevice>>,
-	resourceRequest: {
-		type: "browser_session";
-		resourceRef: string;
-		access: "create" | "restore" | "restore_and_update" | "replace";
-	},
+	resourceRequest: ApprovalResourceRequest, expectedStatus = 200, tampered?: ApprovalResourceRequest,
 ) {
 	const ephemeralKeys = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
 	const unsigned = {
 		deviceId: device.deviceId,
-		command: `synthetic ${resourceRequest.access}`,
-		message: "Exercise the browser-free session transaction.",
-		secretRefs: [],
+		command: `synthetic ${resourceRequest.type === "browser_session" ? resourceRequest.access : "password"}`,
+		message: "Exercise a synthetic resource request.",
+		secretRefs: resourceRequest.type === "secret" ? [resourceRequest.ref] : [],
 		resourceRequests: [resourceRequest],
 		approvalWaitSeconds: 120,
 		ephemeralPublicKey: await crypto.subtle.exportKey("jwk", ephemeralKeys.publicKey),
@@ -67,9 +63,9 @@ async function createSignedApproval(
 	const createdResponse = await request("/api/approval-requests", {
 		method: "POST",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ ...unsigned, signature: bytesToBase64Url(signature) }),
+		body: JSON.stringify({ ...unsigned, ...(tampered ? {resourceRequests:[tampered]} : {}), signature: bytesToBase64Url(signature) }),
 	});
-	expect(createdResponse.status).toBe(200);
+	expect(createdResponse.status).toBe(expectedStatus);
 	return ((await createdResponse.json()) as { requestId: string }).requestId;
 }
 
@@ -112,6 +108,27 @@ function browserSessionAuthorization(capability: string) {
 }
 
 describe("OAuth gateway Worker API", () => {
+  it("preserves signed password policies and requires atomic creation by a compatible client", async () => {
+    const device = await createPairedDevice("Password test agent");
+    const ref = "test/password/next";
+    const generate = {length:18, symbols:true, symbolCharacters:"!$"};
+    const id = await createSignedApproval(device, {type:"secret",ref,generate});
+    await createSignedApproval(device, {type:"secret",ref:"invalid/password",generate:{length:1}}, 400);
+    await createSignedApproval(device, {type:"secret",ref,generate}, 403, {type:"secret",ref,generate:{length:19}});
+    const fetched = await (await request(`/api/approvals/${id}`)).json() as {approval:{resourceRequests:unknown[]}};
+    expect(fetched.approval.resourceRequests).toEqual([{type:"secret",ref,generate}]);
+    const submit = (body: unknown) => request(`/api/approvals/${id}/grant`, {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+    expect((await submit({grantCiphertext:{opaque:true}})).status).toBe(409);
+    expect((await submit({grantCiphertext:{opaque:true},passwordGenerationVersion:1})).status).toBe(400);
+    expect((await request(`/api/approvals/${id}/approve`,{method:"POST"})).status).toBe(409);
+    const secret = {ref,label:"Test password",ciphertext:"encrypted-by-phone",iv:"iv",salt:"salt",kdf:"AES-256-GCM:local-vault-key:v1"};
+    expect((await submit({grantCiphertext:{opaque:true},passwordGenerationVersion:1,createdSecrets:[secret]})).status).toBe(200);
+    const stored = await env.DB.prepare("SELECT ciphertext FROM secrets WHERE ref = ?").bind(ref).first<{ciphertext:string}>();
+    expect(stored?.ciphertext).toBe(secret.ciphertext);
+    await createSignedApproval(device, {type:"secret",ref,generate}, 409);
+    const capabilities = await (await request("/api/capabilities")).json() as {passwordGeneration:{version:number}};
+    expect(capabilities.passwordGeneration.version).toBe(1);
+  });
   it("retires browser push without requiring it for native inbox requests", async () => {
     expect((await request("/api/push/subscribe", { method: "POST", body: "{}" })).status).toBe(410);
     expect((await request("/api/push/test", { method: "POST", body: "{}" })).status).toBe(410);

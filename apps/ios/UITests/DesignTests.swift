@@ -166,6 +166,35 @@ import XCTest
     XCTAssertTrue(app.staticTexts["npm run deploy -- --production"].waitForExistence(timeout: 3))
     XCTAssertTrue(app.buttons["Approve access"].isHittable)
   }
+  func testRequestedPasswordGenerationEnablesApprovalOnlyAfterMatchingRules() {
+    let app = launch("password")
+    app.staticTexts["Password agent"].tap()
+    XCTAssertTrue(app.navigationBars["Review request"].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["Approve access"].isEnabled)
+    let generate = app.buttons["Generate password for service/password/next"]
+    guard revealFormElement(generate, in: app) else { return }
+    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "18 characters")).firstMatch.exists)
+    capture(app, "Password request — requested constraints")
+    generate.tap()
+    XCTAssertTrue(app.staticTexts["Matches requested rules"].waitForExistence(timeout: 4))
+    XCTAssertTrue(app.buttons["Approve access"].isEnabled)
+    capture(app, "Password request — ready for approval")
+    XCUIDevice.shared.press(.home)
+    app.activate()
+    XCTAssertFalse(app.buttons["Approve access"].isEnabled)
+  }
+  func testSecretEditorOffersNativePasswordOptions() {
+    let app = launch("idle")
+    app.tabBars.buttons["Vault"].tap()
+    app.staticTexts["Example API key"].tap()
+    app.buttons["Edit"].tap()
+    app.buttons["Generate password"].tap()
+    XCTAssertTrue(app.navigationBars["Password"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.switches["Symbols"].exists)
+    capture(app, "Password generator — native options")
+    app.buttons["Use password"].tap()
+    XCTAssertTrue(app.navigationBars["Edit secret"].waitForExistence(timeout: 5))
+  }
   func testApproveStartsAfterOneTap() {
     let app = launch("pending")
     app.staticTexts["Mac Studio"].tap()

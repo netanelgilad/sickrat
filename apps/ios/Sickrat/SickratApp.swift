@@ -268,6 +268,15 @@ struct RequestDetail: View {
       OAuthPolicy.matches($0, model.connections).count != 1
     }
   }
+  private var passwordBlocked: Bool {
+    current.secretRefs.contains { ref in
+      let policy = current.resourceRequests.first(where: { $0.type == "secret" && $0.ref == ref })?.generate
+      if let policy {
+        return model.secrets.contains(where: { $0.ref == ref }) || (try? policy.matches(missingValues[ref] ?? "")) != true
+      }
+      return !model.secrets.contains(where: { $0.ref == ref }) && (missingValues[ref] ?? "").isEmpty
+    }
+  }
   var current: Approval { model.approvals.first { $0.id == request.id } ?? request }
   var body: some View {
     Group {
@@ -338,8 +347,9 @@ struct RequestDetail: View {
         if !missing.isEmpty {
           Section {
             ForEach(missing, id: \.self) { ref in
-              SecureField(ref, text: Binding(get: { missingValues[ref] ?? "" }, set: { missingValues[ref] = $0 }))
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
+              RequestedSecretField(ref: ref,
+                policy: current.resourceRequests.first(where: { $0.type == "secret" && $0.ref == ref })?.generate,
+                value: Binding(get: { missingValues[ref] ?? "" }, set: { missingValues[ref] = $0 }))
             }
           } header: { Text("Create requested secrets") } footer: {
             Text("These secrets aren’t in your vault yet. Enter their values to create and share them when you approve.")
@@ -352,6 +362,9 @@ struct RequestDetail: View {
         VStack(spacing: 12) {
           if model.lastRefresh == nil {
             Text(model.refreshing ? "Loading vault details…" : "Refresh vault details to approve.")
+              .font(.footnote).foregroundStyle(.secondary)
+          } else if passwordBlocked {
+            Text(current.resourceRequests.contains(where: { $0.generate != nil }) ? "Use a new reference and values that meet the requested rules." : "Enter or generate the requested values.")
               .font(.footnote).foregroundStyle(.secondary)
           } else if oauthBlocked {
             Text("Update the account permissions above to approve.")
@@ -371,7 +384,7 @@ struct RequestDetail: View {
               .frame(maxWidth: .infinity).padding(.vertical, 5)
           }.buttonStyle(.borderedProminent).controlSize(.large)
             .accessibilityLabel("Approve access")
-            .disabled(model.busy || oauthBlocked || model.lastRefresh == nil)
+            .disabled(model.busy || oauthBlocked || passwordBlocked || model.lastRefresh == nil)
           Button(role: .destructive) {
             Task {
               await model.run("Denying request…") {
@@ -546,6 +559,7 @@ struct SecretEditor: View {
   @State private var ref = ""
   @State private var name = ""
   @State private var value = ""
+  @State private var generating = false
   var body: some View {
     NavigationStack {
       Form {
@@ -557,13 +571,12 @@ struct SecretEditor: View {
             .autocorrectionDisabled()
         }
         Section {
-          Button("Generate random value", systemImage: "sparkles") {
-            value = UUID().uuidString + UUID().uuidString
-          }
+          Button("Generate password", systemImage: "sparkles") { generating = true }
         } footer: {
           Text("Encrypted on this device before it leaves the app.")
         }
       }.vaultActivity()
+        .sheet(isPresented: $generating) { PasswordGeneratorView { value = $0 } }
         .navigationTitle(secret == nil ? "New secret" : "Edit secret")
         .navigationBarTitleDisplayMode(
           .inline

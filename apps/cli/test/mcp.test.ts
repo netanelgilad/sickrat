@@ -136,3 +136,17 @@ test("pending jobs expire and wrong OAuth providers cannot be collected", async 
 		await tick(); assert.equal(jobs.collect(other).status, "failed");
 	} finally { jobs.close(); }
 });
+
+test("MCP carries password constraints to approval and refuses noncompliant grants", async () => {
+  const f = fixture(), jobs = new AccessJobs(f.backend);
+  try {
+    const resource = {type:"secret", ref:"service/password/next", generate:{length:8,uppercase:false,lowercase:false}};
+    const ticket = jobs.start({...input,resources:[resource]}).ticket;
+    await tick();
+    assert.deepEqual(f.requested()?.resourceRequests, [resource]);
+    f.resolve({secrets:{"service/password/next":"not valid"},approvedAt:new Date().toISOString()});
+    await tick();
+    assert.equal(jobs.collect(ticket).status, "failed");
+    assert.equal(accessInput.safeParse({...input,resources:[{...resource,generate:{length:1}}]}).success,false);
+  } finally { jobs.close(); }
+});

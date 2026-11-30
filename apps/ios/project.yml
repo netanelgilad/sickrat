@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: '6.0'
-    MARKETING_VERSION: '0.1.12'
-    CURRENT_PROJECT_VERSION: '13'
+    MARKETING_VERSION: '0.1.13'
+    CURRENT_PROJECT_VERSION: '14'
     DEVELOPMENT_TEAM: ''
 targets:
   Sickrat:
@@ -25,7 +25,10 @@ targets:
   SickratTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests]
+    sources:
+      - Tests
+      - path: ../../packages/protocol/fixtures/password-constraints.json
+        buildPhase: resources
     dependencies:
       - target: Sickrat
     settings:

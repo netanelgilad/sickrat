@@ -1,4 +1,4 @@
-import { isOAuthReferenceSegment } from "@sickrat/protocol";
+import { isOAuthReferenceSegment, passwordConstraints, type PasswordConstraints } from "@sickrat/protocol";
 import { sendAPNs, validAPNsToken, type APNsConfig } from "./apns";
 import {
 	exchangeOAuthAuthorizationCode,
@@ -68,7 +68,7 @@ type PairingCodeRecord = {
 };
 
 type ApprovalResourceRequest =
-	| { type: "secret"; ref: string; env?: string }
+	| { type: "secret"; ref: string; env?: string; generate?: PasswordConstraints }
 	| { type: "oauth_token"; providerId: string; connectionName?: string; scopes: string[]; env?: string }
 	| {
 			type: "browser_session";
@@ -882,7 +882,14 @@ function isValidResourceRequest(request: unknown): request is ApprovalResourceRe
 	const candidate = request as Record<string, unknown>;
 	const validEnv = candidate.env === undefined || (typeof candidate.env === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(candidate.env));
 	if (!validEnv) return false;
-	if (candidate.type === "secret") return isValidSecretRef(candidate.ref);
+	if (candidate.type === "secret") {
+    if (!isValidSecretRef(candidate.ref)) return false;
+    if (candidate.generate !== undefined) {
+      try { passwordConstraints(candidate.generate); } catch { return false; }
+    }
+    return true;
+  }
+  if (candidate.generate !== undefined) return false;
 	if (candidate.type === "browser_session") {
 		return (
 			typeof candidate.resourceRef === "string" &&
@@ -1677,6 +1684,7 @@ async function handleApi(request: Request, env: EnvWithBindings, ctx?: Execution
 			ok: true,
 			push: { supported: false, configured: false, vapidPublicKey: null },
 			nativePush: { configured: Boolean(apnsConfig(env)) },
+      passwordGeneration: { version: 1 },
 			database: {
 				configured: Boolean(env.DB),
 			},
@@ -1821,10 +1829,15 @@ async function handleApi(request: Request, env: EnvWithBindings, ctx?: Execution
 		if (!Array.isArray(body.secretRefs) || body.secretRefs.some((ref) => !isValidSecretRef(ref))) {
 			return json({ error: "secretRefs must be an array of canonical refs." }, { status: 400 });
 		}
-		const resourceRequests = body.resourceRequests ?? body.secretRefs.map((ref) => ({ type: "secret" as const, ref }));
+		const resourceRequests: ApprovalResourceRequest[] = body.resourceRequests ?? body.secretRefs.map((ref) => ({ type: "secret" as const, ref }));
 		if (resourceRequests.length === 0 || resourceRequests.length > 20) {
 			return json({ error: "Approval requests must contain between one and twenty resources." }, { status: 400 });
 		}
+    const generated = resourceRequests.filter((r): r is Extract<ApprovalResourceRequest, {type:"secret"}> => r.type === "secret" && r.generate !== undefined);
+    for (const resource of generated) {
+      if (resourceRequests.filter(r => r.type === "secret" && r.ref === resource.ref).length !== 1) return json({error:"Generated refs must be requested exactly once."},{status:400});
+      if (await env.DB.prepare("SELECT id FROM secrets WHERE ref = ?").bind(resource.ref).first()) return json({error:"Generated passwords require a new secret reference."},{status:409});
+    }
 		const browserSessionRequests = resourceRequests.filter(
 			(resource): resource is Extract<ApprovalResourceRequest, { type: "browser_session" }> => resource.type === "browser_session",
 		);
@@ -2113,6 +2126,7 @@ async function handleApi(request: Request, env: EnvWithBindings, ctx?: Execution
 		const body = (await request.json()) as {
 			grantCiphertext?: unknown;
 			createdSecrets?: SecretCiphertextInput[];
+      passwordGenerationVersion?: number;
 			browserSessionAuthorization?: unknown;
 		};
 		if (!body.grantCiphertext) return json({ error: "grantCiphertext is required." }, { status: 400 });
@@ -2270,6 +2284,9 @@ async function handleApi(request: Request, env: EnvWithBindings, ctx?: Execution
 			return json({ error: "createdSecrets cannot exceed the number of requested refs." }, { status: 400 });
 		}
 
+    const generated = (approval.resource_requests ? JSON.parse(approval.resource_requests) as ApprovalResourceRequest[] : []).filter(r => r.type === "secret" && r.generate !== undefined);
+    if (generated.length && body.passwordGenerationVersion !== 1) return json({error:"Update the iOS app to approve constrained password generation."},{status:409});
+    if (generated.some(r => r.type === "secret" && !createdSecrets.some(s => s.ref === r.ref))) return json({error:"Each generated password must be created with its approval."},{status:400});
 		const createdRefSet = new Set<string>();
 		for (const secret of createdSecrets) {
 			if (!isValidSecretCiphertextInput(secret)) {
@@ -2327,6 +2344,7 @@ async function handleApi(request: Request, env: EnvWithBindings, ctx?: Execution
 			.bind(id)
 			.first<ApprovalRequestRecord>();
 		if (!approval) return json({ error: "Approval request not found." }, { status: 404 });
+    if (action === "approve" && approval.resource_requests && (JSON.parse(approval.resource_requests) as ApprovalResourceRequest[]).some(r => r.type === "secret" && r.generate !== undefined)) return json({error:"Constrained password requests require the encrypted grant flow."},{status:409});
 		if (approval.status !== "pending") return json({ error: `Approval request is already ${approval.status}.` }, { status: 409 });
 		if (isExpiredPendingApproval(approval)) return expiredApprovalResponse();
 		await env.DB.prepare("UPDATE approval_requests SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'")

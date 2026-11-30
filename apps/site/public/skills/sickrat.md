@@ -260,3 +260,7 @@ Timed access with `--access-for` also applies to OAuth grants. The CLI caches on
 - Keep OAuth access tokens inside the child process environment and never print, inspect, or return them to chat.
 - Never use `sickrat reveal` unless the user explicitly asks for plaintext output in a clearly non-production test.
 - When a new secret value is needed, prefer the iOS app approval flow so the user enters or generates the value on their device instead of sending plaintext through chat.
+
+## Agent-requested password generation
+
+When a requested service needs a new password, request a new ref with `sickrat run --generate-env NEW_PASSWORD=service/password/next`. Attach service rules using `--password-constraints 'NEW_PASSWORD={"length":18,"symbols":false}'`. The owner reviews the rules, generates or enters a matching password in iOS, and approves. Defaults are 22 characters with uppercase, lowercase and digits, without symbols or ambiguous `Il1O0`. Policies support exact lengths 8–128, character-class booleans, `symbolCharacters` and `excludeCharacters`. Do not invent unsupported rules or silently relax a service requirement. Do not overwrite a working password before the service confirms replacement. The current backend must advertise password generation v1; let the owner complete native recovery backup before deploying over a legacy PWA vault.

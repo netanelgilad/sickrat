@@ -129,7 +129,7 @@ sickrat reveal <ref> [--message <why>]
 Use `--message` when an agent requests a secret so the phone approval screen explains the task, not just the reference name.
 Use `run` for normal agent workflows; it injects approved secrets into the child process environment without printing them.
 Use `reveal` only for explicit manual/debug flows because it prints the approved value to stdout.
-If the requested reference does not exist yet, the approval screen can collect the value, save it into the vault, and approve the original request in one flow.
+If a requested reference does not exist yet, the owner can enter or generate its value in the native approval screen and approve it in one flow. Agents can request generated passwords with signed constraints; see [password generation](docs/generated-secret-flows.md).
 
 Planned commands include vault listing and safer delivery modes beyond environment variables. See [docs/cli.md](docs/cli.md).
 

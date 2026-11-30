@@ -18,9 +18,10 @@ import {
 	type BrowserSessionBundle,
 	type BrowserSessionInput,
 } from "@sickrat/browser-session";
-import { canonicalApprovalPayload, isOAuthReferenceSegment, type ApprovalRequestCreate, type BrowserSessionGrant, type EncryptedGrant, type GrantPayload, type OAuthProvider, type PairingCodeResponse, type PairingCodeStatusResponse } from "@sickrat/protocol";
+import { passwordMeetsConstraints, canonicalApprovalPayload, isOAuthReferenceSegment, type ApprovalRequestCreate, type BrowserSessionGrant, type EncryptedGrant, type GrantPayload, type OAuthProvider, type PairingCodeResponse, type PairingCodeStatusResponse } from "@sickrat/protocol";
 import { parseBrowserSessionReference, parseSickratUri, resourceRequestForEnv, type ParsedEnvResource } from "./resource-requests.js";
 import QRCode from "qrcode";
+import { generationPolicies } from "./password-requests.js";
 import { startMcp } from "./mcp.js";
 import { cloudflareProvisioningScopes } from "./cloudflare-scopes.js";
 import { isCloudflareAuthenticationError, refreshCloudflareOAuth, retryCloudflareAuthentication, shouldRefreshCloudflareOAuth, type CloudflareOAuthState } from "./cloudflare-auth.js";
@@ -386,7 +387,7 @@ Usage:
   sickrat connection reauthorize <provider>/<name>
   sickrat notifications list --setup-file <path> [--json]
   sickrat notifications remove <id> --setup-file <path> --yes
-  sickrat run [--env KEY=ref] [--env-file <path>] [--message <why>] [--access-for <duration>] [--approval-timeout <duration>] -- <command...>
+  sickrat run [--generate-env KEY=new/ref] [--password-constraints KEY={JSON}] [--env KEY=ref] [--env-file <path>] [--message <why>] [--access-for <duration>] [--approval-timeout <duration>] -- <command...>
   sickrat browser-session create <ref> [--message <why>] [--approval-timeout <duration>] [--transaction-timeout <duration>] -- <producer...>
   sickrat browser-session run <ref> [--read-only] [--message <why>] [--approval-timeout <duration>] [--transaction-timeout <duration>] -- <consumer...>
   sickrat browser-session replace <ref> [--message <why>] [--approval-timeout <duration>] [--transaction-timeout <duration>] -- <producer...>
@@ -502,6 +503,11 @@ to the CLI.
 `,
 		run: `sickrat run
 
+Generated passwords: --generate-env KEY=new/ref; --password-constraints 'KEY={"length":18,"symbols":false}'.
+Rules: exact length 8–128; uppercase/lowercase/numbers/symbols booleans require or forbid each class;
+ambiguous=false excludes Il1O0; symbolCharacters and excludeCharacters are printable ASCII lists.
+The owner creates the password in iOS. Generation requires a new ref and a compatible updated vault.
+
 Usage:
   sickrat run [--env KEY=ref] [--env-file <path>] [--message <why>] [--access-for <duration>] [--approval-timeout <duration>] -- <command...>
 
@@ -510,6 +516,7 @@ Use --access-for, for example 15m or 1h, to ask the user for a timed local grant
 Use --approval-timeout, for example 10m or 1h, when the CLI should wait longer for you to approve the current request.
 
 Examples:
+  sickrat run --generate-env NEW_PASSWORD=service/password/next --password-constraints 'NEW_PASSWORD={"length":18,"symbols":false}' -- <command>
   sickrat run --env SERVICE_USERNAME=service/username --env SERVICE_PASSWORD=service/password -- npm run sync:service
   sickrat run --env SERVICE_TOKEN=service/api-token --access-for 30m -- npm run sync:service
   sickrat run --env SERVICE_TOKEN=service/api-token --approval-timeout 15m -- npm run sync:service
@@ -2241,7 +2248,12 @@ async function requestGrant(input: { refs: string[]; resourceRequests?: Approval
 	if (!config.workerUrl || !config.deviceId) {
 		throw new Error("No paired device config found. Run sickrat pair <worker-url> first.");
 	}
-	if (input.allowCache !== false) {
+	const generating = input.resourceRequests?.some(r => r.type === "secret" && r.generate !== undefined) ?? false;
+  if (generating) {
+    const capabilities = await api<{passwordGeneration?: {version?: number}}>(config.workerUrl, "/api/capabilities");
+    if (capabilities.passwordGeneration?.version !== 1) throw new Error("This vault needs a backend update before it can accept password-generation requests.");
+  }
+  if (input.allowCache !== false && !generating) {
 		const cached = await findCachedGrant({ workerUrl: config.workerUrl, deviceId: config.deviceId, refs, resourceRequests: input.resourceRequests, config });
 		if (cached) {
 			console.error(`Using timed local grant approved until ${cached.entry.expiresAt}.`);
@@ -2301,6 +2313,9 @@ async function requestGrant(input: { refs: string[]; resourceRequests?: Approval
 		if (result.status === "denied") throw new Error("Request denied.");
 		if (result.status === "approved" && result.grantCiphertext) {
 			const grant = await decryptGrant(result.grantCiphertext, keyPair.privateKey);
+      for (const resource of input.resourceRequests ?? []) {
+        if (resource.type === "secret" && resource.generate && !passwordMeetsConstraints(grant.secrets?.[resource.ref] ?? "", resource.generate)) throw new Error("Approved password does not meet requested constraints.");
+      }
 			const secrets = grant.secrets ?? {};
 			for (const ref of refs) {
 				if (secrets[ref] === undefined) throw new Error(`Approved grant did not include ${ref}.`);
@@ -2323,7 +2338,7 @@ async function requestGrant(input: { refs: string[]; resourceRequests?: Approval
 					if (Date.parse(session.expiresAt) <= Date.now()) throw new Error("Browser-session transaction grant is already expired.");
 				}
 			}
-			if (input.allowCache !== false && grant.accessExpiresAt && Date.parse(grant.accessExpiresAt) > Date.now()) {
+			if (input.allowCache !== false && !generating && grant.accessExpiresAt && Date.parse(grant.accessExpiresAt) > Date.now()) {
 				const providerExpiries = Object.values(grant.oauthTokens ?? {})
 					.map((token) => token.expiresAt ? Date.parse(token.expiresAt) : Number.POSITIVE_INFINITY)
 					.filter(Number.isFinite);
@@ -2434,6 +2449,7 @@ async function runWithSecrets(args: string[]) {
 	const commandArgs = args.slice(separatorIndex + 1);
 	const directEnv = getAllArgValues(beforeCommand, "--env").map(parseEnvAssignment);
 	const envFiles = getAllArgValues(beforeCommand, "--env-file");
+  const generated = generationPolicies(getAllArgValues(beforeCommand, "--generate-env"), getAllArgValues(beforeCommand, "--password-constraints"));
 	const message = getAnyArgValue(beforeCommand, ["--message", "-m"]) ?? undefined;
 	const accessDurationSeconds = parseAccessDuration(getAnyArgValue(beforeCommand, ["--access-for"]) ?? undefined);
 	const approvalWaitSeconds = parseApprovalTimeout(getAnyArgValue(beforeCommand, ["--approval-timeout"]) ?? undefined);
@@ -2441,7 +2457,7 @@ async function runWithSecrets(args: string[]) {
 
 	for (let index = 0; index < beforeCommand.length; index += 1) {
 		const arg = beforeCommand[index];
-		if (arg === "--env" || arg === "--env-file" || arg === "--message" || arg === "-m" || arg === "--access-for" || arg === "--approval-timeout") {
+		if (arg === "--generate-env" || arg === "--password-constraints" || arg === "--env" || arg === "--env-file" || arg === "--message" || arg === "-m" || arg === "--access-for" || arg === "--approval-timeout") {
 			index += 1;
 			continue;
 		}
@@ -2483,13 +2499,17 @@ async function runWithSecrets(args: string[]) {
 		}
 		preservedEnvFileKeys.delete(key);
 	}
+  for (const resource of generated) {
+    if (refByKey.has(resource.env) || oauthByKey.has(resource.env) || preservedEnvFileKeys.has(resource.env) || [...refByKey.values()].includes(resource.ref) || generated.filter(r => r.ref === resource.ref).length > 1) throw new Error("Generated password bindings must use distinct keys and new refs, without other bindings for that ref.");
+    refByKey.set(resource.env, resource.ref);
+  }
 	if (refByKey.size === 0 && oauthByKey.size === 0) throw new Error("No Sickrat resource references found. Use --env KEY=ref or sickrat:// refs in --env-file.");
 
 	const refs = uniqueRefs([...refByKey.values()], oauthByKey.size > 0);
 	const grant = await requestGrant({
 		refs,
 		resourceRequests: [
-			...[...refByKey].map(([key, ref]) => resourceRequestForEnv({ type: "secret", ref }, key)),
+			...[...refByKey].map(([key, ref]) => generated.find(r => r.env === key) ?? resourceRequestForEnv({ type: "secret", ref }, key)),
 			...[...oauthByKey].map(([key, resource]) => resourceRequestForEnv(resource, key)),
 		],
 		message,

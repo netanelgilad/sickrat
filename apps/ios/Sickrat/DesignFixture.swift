@@ -39,6 +39,11 @@ extension VaultModel {
       }
       model.lastRefresh = Date()
       model.lastRequestRefresh = model.lastRefresh
+      if scenario == "password" {
+        model.key = SymmetricKey(data: Data(repeating: 42, count: 32))
+        model.approvals = [Approval(id: "password-request", device: "Password agent", command: "Rotate the service password", message: "Create a new password for the account", secretRefs: ["service/password/next"], resourceRequests: [Approval.Resource(type: "secret", ref: "service/password/next", providerId: nil, connectionName: nil, scopes: nil, env: "NEW_PASSWORD", resourceRef: nil, access: nil, generate: PasswordConstraints(length: 18, symbols: false))], accessDurationSeconds: nil, status: "pending", expiresAt: "2099-01-01T18:30:00Z", expired: false, ephemeralPublicKey: nil)]
+        return model
+      }
       if scenario == "pending" {
         // A dummy key lets the UI exercise the action; request() blocks fixture networking.
         model.key = SymmetricKey(data: Data(repeating: 42, count: 32))

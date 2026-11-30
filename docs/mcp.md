@@ -128,3 +128,7 @@ single-use collection. `npm --workspace apps/cli run build` includes the server
 in the release binary. A live phone approval and an Executor account connection
 must be exercised on the deployment host after configuring its pairing and
 endpoint; unit tests use a fake approval backend.
+
+### Generated passwords
+
+A secret resource can include `generate` with a password policy. The iOS owner generates or enters a matching password for a new ref and explicitly approves it. Returned values are validated before collection. See [password policy and CLI parity](generated-secret-flows.md).

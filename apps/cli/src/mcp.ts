@@ -5,12 +5,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import type { ApprovalRequestCreate, GrantPayload } from "@sickrat/protocol";
+import { passwordConstraints, passwordMeetsConstraints, type ApprovalRequestCreate, type GrantPayload } from "@sickrat/protocol";
 
 const trimmed = (max: number) => z.string().min(1).max(max).refine(value => value.trim() === value, "Must not have surrounding whitespace");
 const segment = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/);
+const generation = z.object({ length: z.number().int().min(8).max(128).optional(), uppercase: z.boolean().optional(), lowercase: z.boolean().optional(), numbers: z.boolean().optional(), symbols: z.boolean().optional(), ambiguous: z.boolean().optional(), symbolCharacters: z.string().min(1).max(32).optional(), excludeCharacters: z.string().max(94).optional() }).strict().refine(value => { try { passwordConstraints(value); return true; } catch { return false; } }, "Invalid or impossible password constraints");
 const resource = z.discriminatedUnion("type", [
-	z.object({ type: z.literal("secret"), ref: trimmed(512) }).strict(),
+	z.object({ type: z.literal("secret"), ref: trimmed(512), generate: generation.optional().describe("Create a password under a NEW ref on the owner’s iPhone. Exact length, enabled character classes are required; false classes are excluded. Defaults: 22 characters, uppercase/lowercase/digits, no symbols or Il1O0.") }).strict(),
 	z.object({ type: z.literal("oauth_token"), providerId: segment, connectionName: segment.optional(),
 		scopes: z.array(trimmed(256)).min(1).max(20).refine(values => new Set(values).size === values.length, "Duplicate scopes") }).strict(),
 ]);
@@ -55,6 +56,7 @@ export class AccessJobs {
 		const input = accessInput.parse(raw);
 		this.sweep();
 		if (this.jobs.size >= 20) throw new Error("Too many outstanding requests; collect or cancel an existing request.");
+    if (input.resources.some(r => r.type === "secret" && r.generate && input.resources.filter(other => other.type === "secret" && other.ref === r.ref).length !== 1)) throw new Error("Generated refs must be requested exactly once.");
 		const id = randomUUID();
 		const job: Job = { controller: new AbortController(), status: "pending", expiresAt: this.now() + input.approvalWaitSeconds * 1000 };
 		this.jobs.set(id, job);
@@ -73,6 +75,7 @@ export class AccessJobs {
 			for (const [index, item] of input.resources.entries()) {
 				if (item.type === "secret") {
 					if (typeof grant.secrets?.[item.ref] !== "string") throw new Error("Missing secret");
+          if (item.generate && !passwordMeetsConstraints(grant.secrets[item.ref], item.generate)) throw new Error("Password does not meet requested constraints");
 					secrets[item.ref] = grant.secrets[item.ref];
 				} else {
 					const token = grant.oauthTokens?.[`MCP_TOKEN_${index}`];

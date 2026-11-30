@@ -38,6 +38,7 @@ struct Approval: Sendable, Decodable, Identifiable {
     let env: String?
     let resourceRef: String?
     let access: String?
+    var generate: PasswordConstraints? = nil
   }
   var pending: Bool { status == "pending" && !expired }
 }
@@ -386,12 +387,15 @@ final class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     var values: [String: String] = [:]
     var created: [[String: String]] = []
     for ref in fresh.secretRefs {
+      let policy = fresh.resourceRequests.first(where: { $0.type == "secret" && $0.ref == ref })?.generate
       if secrets.contains(where: { $0.ref == ref }) {
+        guard policy == nil else { throw VaultError("The requested generated password already exists. Ask the agent to use a new reference.") }
         values[ref] = try await value(for: ref)
       } else {
         guard let value = missingValues[ref], !value.isEmpty, let key else {
           throw VaultError("Enter a value for \(ref) before approving.")
         }
+        if let policy, try !policy.matches(value) { throw VaultError("The value for \(ref) doesn’t meet the requested password rules.") }
         var encrypted = try VaultCrypto.secret(value, key: key)
         encrypted["ref"] = ref
         encrypted["label"] = ref
@@ -412,6 +416,7 @@ final class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     if let browser { payload["browserSession"] = browser.grant }
     let grant = try VaultCrypto.grant(payload, recipient: publicKey.fields)
     var body: [String: Any] = ["grantCiphertext": grant, "createdSecrets": created]
+    if fresh.resourceRequests.contains(where: { $0.generate != nil }) { body["passwordGenerationVersion"] = 1 }
     if let browser { body["browserSessionAuthorization"] = browser.authorization }
     guard key != nil else {
       throw VaultError(

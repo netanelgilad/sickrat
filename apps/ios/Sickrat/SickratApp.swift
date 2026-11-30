@@ -316,6 +316,9 @@ struct RequestDetail: View {
             VStack(alignment: .leading, spacing: 4) {
               Text(model.secrets.first { $0.ref == ref }?.label ?? ref)
               Text(ref).font(.caption.monospaced()).foregroundStyle(.secondary)
+              if current.resourceRequests.contains(where: { $0.ref == ref && $0.generate != nil }), model.secrets.contains(where: { $0.ref == ref }) {
+                Text("This reference already exists. Ask the agent for a new reference.").font(.caption).foregroundStyle(.red)
+              }
             }
           } icon: { Image(systemName: "key.horizontal").foregroundStyle(.indigo) }
         }
@@ -362,9 +365,6 @@ struct RequestDetail: View {
         VStack(spacing: 12) {
           if model.lastRefresh == nil {
             Text(model.refreshing ? "Loading vault details…" : "Refresh vault details to approve.")
-              .font(.footnote).foregroundStyle(.secondary)
-          } else if passwordBlocked {
-            Text(current.resourceRequests.contains(where: { $0.generate != nil }) ? "Use a new reference and values that meet the requested rules." : "Enter or generate the requested values.")
               .font(.footnote).foregroundStyle(.secondary)
           } else if oauthBlocked {
             Text("Update the account permissions above to approve.")

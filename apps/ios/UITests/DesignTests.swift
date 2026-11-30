@@ -116,7 +116,8 @@ import XCTest
       if element.exists {
         let frame = element.frame
         let top = app.navigationBars.firstMatch.frame.maxY + 8
-        let bottom = app.tabBars.firstMatch.frame.minY - 12
+        let approve = app.buttons["Approve access"]
+        let bottom = (approve.exists ? approve.frame.minY : app.tabBars.firstMatch.frame.minY) - 12
         if element.isHittable && frame.minY >= top && frame.maxY <= bottom { return true }
         if frame.minY < top {
           let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))

@@ -126,9 +126,9 @@ struct PasswordGeneratorView: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
         ToolbarItem(placement: .confirmationAction) {
-          Button("Use password") {
+          Button("Use") {
             do { use(try policy.generate()); dismiss() } catch { self.error = error.localizedDescription }
-          }.disabled((try? policy.groups()) == nil)
+          }.accessibilityLabel("Use password").disabled((try? policy.groups()) == nil)
         }
       }
     }
